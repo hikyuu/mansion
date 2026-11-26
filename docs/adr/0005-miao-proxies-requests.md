@@ -42,6 +42,18 @@
 
 **遗留**：`@hikyuu/miao` 0.6.1（只多了 `WebDownloadResult.browser` 字段）因本地 PAT 缺 `write:packages` 未发布，mansion 仍用 0.6.0（多余字段被忽略，不影响功能）。`SessionPool` / `flare-solverr.ts` 仍在（javdb 详情页用它，未迁）。
 
-**后续修订 · 挑战没过就销毁会话，去掉快失败**：原实现把「贵的失败」按 origin + 能力（页面 / 字节）记 5 分钟，期间同一站点直接判失败，设置面板的「连接测试」负责清除记忆。现在挑战没过（`CHALLENGE_FAILED` / `CHALLENGE_TIMEOUT`）或 `web.fetch` 回来的 HTML 仍是挑战页时，调 `MiaoClient.web.invalidate(origin)`（SDK 0.7.0 的 `DELETE /api/v1/web/clearance?origin=`，仓库侧唯一能销毁 miao 会话的接口）作废该站点凭证：下次请求不会再命中这份没过挑战的缓存，而是重新过盾。既然一次失败不再意味着「一段时间内不值得再试」，失败记忆、TTL 与设置面板的清除入口一并删除，遗留的 `miaoClearance` 通道同样不再记 hopeless。销毁是 fire-and-forget，失败只记日志、不改本次的失败原因；配置类错误（白名单 / token / web 未启用）与连不上 miao 不销毁。单次下载意图仍然只过一次盾、被拦后照旧换 javdb 磁力。
+**后续修订 · 挑战没过就销毁会话，去掉快失败**：原实现把「贵的失败」按 origin + 能力（页面 / 字节）记 5 分钟，期间同一站点直接判失败，设置面板的「连接测试」负责清除记忆。现在挑战没过（`CHALLENGE_FAILED` / `CHALLENGE_TIMEOUT`）或 `web.fetch` 回来的 HTML 仍是挑战页时，调 `MiaoClient.web.invalidate(origin)`（SDK 0.7.0 的 `DELETE /api/v1/web/clearance?origin=`，仓库侧唯一能销毁 miao 会话的接口）作废该站点凭证：下次请求不会再命中这份没过挑战的缓存，而是重新过盾。既然一次失败不再意味着「一段时间内不值得再试」，失败记忆、TTL 与设置面板的清除入口一并删除，遗留的 `miaoClearance` 通道同样不再记 hopeless。销毁是 fire-and-forget，失败只记日志、不改本次的失败原因；配置类错误（白名单 / token / web 未启用）与连不上 miao 不销毁。交付阶段（`miaoBrowserDownload`）在此之上多走一步：挑战没过先 `invalidate` 清场，再在同一地址重试一次（`MAX_CHALLENGE_RETRIES = 1`），两次都不过才判 blocked 换 javdb 磁力。判断全在 mansion 侧，miao 的接口语义不变。页面代取（`miaoPageFetch`）仍只试一次。
 
 **后续修订 · onejav 独占 auto 代下载**：`fetchTorrentBase64` 增加 `proxyOnly`，`resolveSeedSource` 对 `PROXY_DOWNLOAD_SITES`（当前只有 onejav）传 `proxyOnly: true`：种子字节只由 `web.download({ mode: 'auto' })` 取，失败不再回落 GM，直接抛 `CloudflareBlockedError` 让意图层改投已挂好的 javdb 磁力。理由：GM 请求在这类站点必被拦，回落只是白等一个 30s 超时，还会把 miao 的失败原因（白名单 / 过盾器 / token）盖成「站点拦截」。exhentai 等非白名单站点仍保留「代下载失败 → GM 直取」的回落。下载模式用 `auto`（取代正文「`auto` 留给未知站点」的判断）：由服务端先试纯 HTTP、撞挑战再降级浏览器下载栈，实际走哪条由 `WebDownloadResult.mode` 回报；正文 :41 的实测就是这条路径。
+
+**后续修订 · 落在详情页就从页面里重取链接**：onejav 的种子链接带 token，解析阶段取到的地址在交付时可能已失效——miao 的浏览器导航会被 302 回详情页，并以 `502 WEB_REDIRECTED` 回传 `error.url` / `error.html`（服务端的接口语义见 miao 仓库的 `web-download-redirect-page.md`）。`miaoBrowserDownload` 因此不再把「落在页面」直接当失败：从回传 HTML 里按 `.torrent` > `.zip` > 带 `download` 字样的优先级取出下载按钮链接，用同一个 `mode: 'auto'` 重发，最多跟 2 跳；已试过的地址（含原链接）不再试，详情页把原链接还回来时直接收手，避免自链成环。按钮识别不限于 `<a href>`：`meta refresh`、`onclick` 里的 `location.href` / `window.open`、`form action` 都收；错误体只给落点没给源码时（老版本 miao / 页面过大），先按落点用 `web.fetch` 取回页面再解析，实在拿不到才报「没拿到页面源码」。落点若是挑战页 / 封禁页，判定沿用 `detectCloudflareBlock`，并按「挑战没过就销毁会话」的口径 `invalidate` 落点 origin，然后由 mansion 自己决定在同一地址重试一次（挑战页里没有可用链接，重试是唯一出路）；两次都落在挑战页才收手。重试仍失败才回到上面的 `blocked` 口径（意图层改投 javdb 磁力）。
+
+**后续修订 · 服务端补齐 http 分支后删掉客户端嗅探**：上面这条最初只依赖 `WEB_REDIRECTED`，但测试发现「凭证有效 + token 过期」时站点不下挑战，纯 HTTP 跟着 302 拿回详情页，miao 把它当文件（`200 + text/html`）回传，于是 mansion 在 `miaoBrowserDownload` 里加了一层载荷嗅探（`content-type` 含 `html` 或 base64 头是 `<!DOCTYPE` → 当落点处理）。miao 侧 P0（`_looksLikeHtml` → `_httpPageError`）上线后这条路径改回 `WEB_REDIRECTED`，实测确认：
+
+| 请求 | 结果 |
+| --- | --- |
+| 过期 token `72803069`，`mode=http` | 502 `WEB_REDIRECTED` / `redirected`，`error.url` 为详情页、`status=200`、`size=13644`、`html` 13,364 字符 |
+| 从 `error.html` 取到的 `99055568`，`mode=http` | 200、2.4s、`application/x-bittorrent`、26,019 B、首字节 `d8:announce` |
+| 同一链接 `mode=auto` | 200、`mode=http`、26,019 B（正常文件不受影响） |
+
+因此删除了客户端嗅探（`htmlPageOf` / `sniffHtml` / `decodeBase64Text` 及 4 条用例）与 `miaoBrowserDownload` 里那条分支：落点只从 `WEB_REDIRECTED` 进入，**按钮解析仍在 mansion**（`followPage`），miao 只负责把页面交出来。兼容性：这要求 miao 带 P0；更老的 miao 会把详情页当文件回传，mansion 在 bencode 首字节校验处判「不是有效的种子文件」→ `blocked` → 意图层换 javdb 磁力，不会把 HTML 当种子静默交付。

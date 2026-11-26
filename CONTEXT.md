@@ -84,6 +84,8 @@ onejav 下载意图的地址解析顺序，三级降级：javdb 高分磁力 →
 
 解析成功不等于拿得到字节：onejav 的种子链接**只走** `web.download({ mode: 'auto' })`（`fetchTorrentBase64` 的 `proxyOnly`），代下载失败不再回落 GM —— 那条请求必被 Turnstile 拦下，白等超时还会盖住 miao 的真实失败原因；直接抛 `blocked`，由意图层改投第 2 级就挂好的备用地址（javdb 磁力），不回退迅雷、不重试 onejav。其余站点（exhentai）仍走 GM 直取，代下载失败才回落。
 
+交付阶段的 token 会轮换：解析阶段取到的种子链接若已失效，站点会 302 回详情页，miao 统一回 `502 WEB_REDIRECTED`（`error.url` + `error.html`；浏览器栈与纯 HTTP 是同一形状，服务端判据见 miao 的 `web-download-redirect-page.md`）。`miaoBrowserDownload` 不把它当失败，而是按优先级（`.torrent` > `.zip` > 带 `download` 字样的链接）从页面里取出新链接重发，最多跟 2 跳（已试过的地址不再试，防止详情页自链成环）。按钮形态不限 `<a href>`：`meta refresh`、`onclick` 里的 `location.href` / `window.open`、`form action` 都认；错误体只给落点没给源码时（老版本 miao / 页面过大），先按落点用 `web.fetch` 把页面取回来再解析。落点若是挑战页 / 封禁页，则销毁该站点会话并**在同一地址重试一次**（`MAX_CHALLENGE_RETRIES = 1`，挑战页里没有可用链接，重试是唯一出路；两次仍不过就判失败）。仍拿不到才走上面那条 `blocked` 口径。
+
 详情页这一步同样只给一次机会：`fetchPageThroughCloudflare` 命中拦截就把整页交给 miao 代取（`web.fetch`），回来的 HTML 再判一次拦截，仍被拦就抛拦截，交给第 3 级。两处都只试一次（失败原因取自 miao 的错误码，写进拦截文案），Turnstile 也照试 —— 过盾器是真浏览器内核，旧的「无头浏览器过不去」前提不再成立。失败后的会话销毁见「过盾」：本次意图仍只试一次，但下一次意图不会被「最近失败过」挡住。
 _Avoid_: 兜底链, fallback chain
 
